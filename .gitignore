@@ -1,41 +1,32 @@
-# Prerequisites
-*.d
-
-# Compiled Object files
-*.slo
-*.lo
-*.o
+# === C++ / Visual Studio ===
 *.obj
-
-# Precompiled Headers
-*.gch
-*.pch
-
-# Linker files
-*.ilk
-
-# Debugger Files
-*.pdb
-
-# Compiled Dynamic libraries
-*.so
-*.dylib
-*.dll
-
-# Fortran module files
-*.mod
-*.smod
-
-# Compiled Static libraries
-*.lai
-*.la
-*.a
-*.lib
-
-# Executables
 *.exe
-*.out
-*.app
+*.pdb
+*.ilk
+*.aps
+*.ncb
+*.user
+*.vs/
+bin/
+build/
+out/
+debug/
+release/
 
-# debug information files
-*.dwo
+# === Python / VS Code ===
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.env
+.vscode/
+
+# === Docker ===
+.dockerignore
+# (Nu ignorăm docker-compose.yml sau Dockerfile-urile, ele sunt parte din cod!)
+
+# === OS Files ===
+.DS_Store
+Thumbs.db
