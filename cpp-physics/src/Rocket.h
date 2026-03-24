@@ -16,6 +16,8 @@ struct RocketConfig {
     static constexpr double max_thrust{850000.0};
     static constexpr double fuel_consumption_rate{250.0};
     static constexpr double max_gimbal_angle{0.349};
+    static constexpr double max_landing_velocity{-5.0};
+    static constexpr double max_landing_angle{0.2};
 };
 
 class Rocket {
@@ -34,6 +36,8 @@ public:
     double fuel{0.0};
     double current_thrust_percent{0.0};
     double current_gimbal_angle{0.0};
+    bool crashed{false};
+    bool landed{false};
     std::array<double, 7> lidar_distances{200.0, 200.0, 200.0, 200.0, 200.0, 200.0, 200.0};
 
     /// @brief Returns sensor input vector for the navigation model.
@@ -43,9 +47,9 @@ public:
     /// @note The 7 normalized ray distance inputs are produced by the physics engine and filled outside this class.
     [[nodiscard]] std::vector<double> get_sensor_data(double target_x, double target_y) const;
 
-    /// @brief Indicates whether the rocket is still within valid simulation bounds.
-    /// @return True when the rocket is alive; otherwise false.
-    [[nodiscard]] bool is_alive() const;
+    /// @brief Indicates whether the rocket is currently in a crashed state.
+    /// @return True when crashed due to bounds violation or collision; otherwise false.
+    [[nodiscard]] bool is_crashed() const;
 
 private:
     RocketConfig config{};

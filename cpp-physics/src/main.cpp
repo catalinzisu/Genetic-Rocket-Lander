@@ -3,6 +3,7 @@
 #include "Rocket.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -64,6 +65,15 @@ int main() {
         }
     }
     output << "\n]";
+
+    std::ofstream weights_output{"trained_weights.bin", std::ios::out | std::ios::binary | std::ios::trunc};
+    const std::uint64_t weight_count_binary{static_cast<std::uint64_t>(global_best_weights.size())};
+    weights_output.write(reinterpret_cast<const char*>(&weight_count_binary), sizeof(weight_count_binary));
+    if (!global_best_weights.empty()) {
+        weights_output.write(
+            reinterpret_cast<const char*>(global_best_weights.data()),
+            static_cast<std::streamsize>(global_best_weights.size() * sizeof(double)));
+    }
 
     return 0;
 }

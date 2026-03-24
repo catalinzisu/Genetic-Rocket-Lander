@@ -16,6 +16,8 @@ void Rocket::reset() {
     fuel = config.max_fuel;
     current_thrust_percent = 0.0;
     current_gimbal_angle = 0.0;
+    crashed = false;
+    landed = false;
     lidar_distances = {200.0, 200.0, 200.0, 200.0, 200.0, 200.0, 200.0};
 }
 
@@ -47,16 +49,16 @@ std::vector<double> Rocket::get_sensor_data(
     return sensors;
 }
 
-/// @brief Checks whether the rocket remains within valid simulation bounds.
-/// @return True when within horizontal limits and above crash depth; otherwise false.
-bool Rocket::is_alive() const {
+/// @brief Checks whether the rocket is in a crashed state.
+/// @return True when outside horizontal bounds, too far below ground, or collision-crashed.
+bool Rocket::is_crashed() const {
     if (x < -2000.0 || x > 2000.0) {
-        return false;
+        return true;
     }
 
     if (y < -10.0) {
-        return false;
+        return true;
     }
 
-    return true;
+    return crashed;
 }

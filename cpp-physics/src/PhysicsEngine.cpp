@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <ranges>
 
 /// @brief Constructs a physics engine with default environment parameters.
 PhysicsEngine::PhysicsEngine() = default;
@@ -92,6 +93,17 @@ void PhysicsEngine::update_lidar(Rocket& rocket, std::span<const Asteroid> aster
 /// @param dt Simulation time step in seconds.
 /// @param asteroids Obstacles used for lidar updates.
 void PhysicsEngine::step(Rocket& rocket, double dt, std::span<const Asteroid> asteroids) {
+    const auto collides_with_any_asteroid = [&rocket, asteroids]() {
+        return std::ranges::any_of(asteroids, [&rocket](const Asteroid& asteroid) {
+            return std::hypot(rocket.x - asteroid.x, rocket.y - asteroid.y) < asteroid.radius;
+        });
+    };
+
+    if (collides_with_any_asteroid()) {
+        rocket.crashed = true;
+        return;
+    }
+
     update_lidar(rocket, asteroids);
 
     const auto make_intermediate_state = [&rocket](const Derivatives& k, const double scale) {
@@ -125,6 +137,15 @@ void PhysicsEngine::step(Rocket& rocket, double dt, std::span<const Asteroid> as
 
     const double fuel_used = (thrust_percent / 100.0) * RocketConfig::fuel_consumption_rate * dt;
     rocket.fuel = std::max(0.0, rocket.fuel - fuel_used);
+
+    if (rocket.y <= 0.0) {
+        rocket.y = 0.0;
+        rocket.landed = true;
+    }
+
+    if (collides_with_any_asteroid()) {
+        rocket.crashed = true;
+    }
 }
 
 /// @brief Runs a full-flight simulation episode for evaluation.
@@ -148,7 +169,7 @@ double PhysicsEngine::simulate_full_flight(Rocket& rocket, const std::vector<dou
     double time_survived{0.0};
 
     for (double t = 0.0; t < max_sim_time; t += dt) {
-        if (!rocket.is_alive()) {
+        if (rocket.is_crashed() || rocket.landed) {
             break;
         }
 
@@ -159,9 +180,24 @@ double PhysicsEngine::simulate_full_flight(Rocket& rocket, const std::vector<dou
         step(rocket, dt, asteroids);
         replay_frames_.push_back(state_broadcaster_.serialize_state(rocket, asteroids));
         time_survived += dt;
+
+        if (rocket.landed) {
+            const bool is_soft_landing =
+                (std::abs(rocket.vy) < std::abs(RocketConfig::max_landing_velocity)) &&
+                (std::abs(rocket.angle) < RocketConfig::max_landing_angle);
+
+            if (is_soft_landing) {
+                const double base_distance_score = 1000.0 / (std::abs(target_x - rocket.x) + std::abs(target_y - rocket.y) + 1.0);
+                const double fuel_score = rocket.fuel * 0.05;
+                return base_distance_score + fuel_score + 5000.0;
+            }
+
+            rocket.crashed = true;
+            return 0.1;
+        }
     }
 
-    if (!rocket.is_alive()) {
+    if (rocket.is_crashed()) {
         return 1.0 + (time_survived * 0.1);
     }
 
