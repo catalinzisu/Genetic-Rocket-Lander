@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 /// @brief Resets the rocket state to initial launch conditions.
 void Rocket::reset() {
@@ -27,7 +28,7 @@ std::vector<double> Rocket::get_sensor_data(
     double target_y) const {
     constexpr double distance_norm{1000.0};
     constexpr double velocity_norm{100.0};
-    constexpr double angle_norm{3.14159265358979323846};
+    constexpr double angle_norm{std::numbers::pi};
     constexpr double lidar_norm{200.0};
 
     std::vector<double> sensors{};

@@ -1,5 +1,6 @@
 #include "PhysicsEngine.h"
 
+#include "NeuralNetwork.h"
 #include "Rocket.h"
 
 #include <algorithm>
@@ -14,6 +15,12 @@ PhysicsEngine::PhysicsEngine() = default;
 /// @param wind_x Wind speed along the x-axis in world units per second.
 void PhysicsEngine::set_wind(double wind_x) {
     env.wind_velocity_x = wind_x;
+}
+
+/// @brief Returns serialized replay frames captured in the last simulation run.
+/// @return Read-only span of JSON state frames.
+std::span<const std::string> PhysicsEngine::replay_frames() const {
+    return replay_frames_;
 }
 
 /// @brief Computes instantaneous state derivatives from current state and controls.
@@ -87,18 +94,34 @@ void PhysicsEngine::update_lidar(Rocket& rocket, std::span<const Asteroid> aster
 void PhysicsEngine::step(Rocket& rocket, double dt, std::span<const Asteroid> asteroids) {
     update_lidar(rocket, asteroids);
 
-    const double available_fuel = std::max(0.0, rocket.fuel);
-    const double thrust_percent = available_fuel > 0.0 ? std::clamp(rocket.current_thrust_percent, 0.0, 100.0) : 0.0;
-    const double gimbal = std::clamp(rocket.current_gimbal_angle, -RocketConfig::max_gimbal_angle, RocketConfig::max_gimbal_angle);
+    const auto make_intermediate_state = [&rocket](const Derivatives& k, const double scale) {
+        Rocket state{rocket};
+        state.x += k.dx * scale;
+        state.y += k.dy * scale;
+        state.vx += k.dvx * scale;
+        state.vy += k.dvy * scale;
+        state.angle += k.dangle * scale;
+        state.angular_velocity += k.dangular_velocity * scale;
+        return state;
+    };
 
-    const Derivatives k = compute_derivatives(rocket, thrust_percent, gimbal);
+    const double available_fuel{std::max(0.0, rocket.fuel)};
+    const double thrust_percent{available_fuel > 0.0 ? std::clamp(rocket.current_thrust_percent, 0.0, 100.0) : 0.0};
+    const double gimbal{std::clamp(rocket.current_gimbal_angle, -RocketConfig::max_gimbal_angle, RocketConfig::max_gimbal_angle)};
 
-    rocket.x += k.dx * dt;
-    rocket.y += k.dy * dt;
-    rocket.vx += k.dvx * dt;
-    rocket.vy += k.dvy * dt;
-    rocket.angle += k.dangle * dt;
-    rocket.angular_velocity += k.dangular_velocity * dt;
+    // RK4 stage derivatives for state vector [x, y, vx, vy, angle, angular_velocity].
+    const Derivatives k1{compute_derivatives(rocket, thrust_percent, gimbal)};
+    const Derivatives k2{compute_derivatives(make_intermediate_state(k1, 0.5 * dt), thrust_percent, gimbal)};
+    const Derivatives k3{compute_derivatives(make_intermediate_state(k2, 0.5 * dt), thrust_percent, gimbal)};
+    const Derivatives k4{compute_derivatives(make_intermediate_state(k3, dt), thrust_percent, gimbal)};
+
+    const double rk4_scale{dt / 6.0};
+    rocket.x += rk4_scale * (k1.dx + 2.0 * k2.dx + 2.0 * k3.dx + k4.dx);
+    rocket.y += rk4_scale * (k1.dy + 2.0 * k2.dy + 2.0 * k3.dy + k4.dy);
+    rocket.vx += rk4_scale * (k1.dvx + 2.0 * k2.dvx + 2.0 * k3.dvx + k4.dvx);
+    rocket.vy += rk4_scale * (k1.dvy + 2.0 * k2.dvy + 2.0 * k3.dvy + k4.dvy);
+    rocket.angle += rk4_scale * (k1.dangle + 2.0 * k2.dangle + 2.0 * k3.dangle + k4.dangle);
+    rocket.angular_velocity += rk4_scale * (k1.dangular_velocity + 2.0 * k2.dangular_velocity + 2.0 * k3.dangular_velocity + k4.dangular_velocity);
 
     const double fuel_used = (thrust_percent / 100.0) * RocketConfig::fuel_consumption_rate * dt;
     rocket.fuel = std::max(0.0, rocket.fuel - fuel_used);
@@ -106,19 +129,42 @@ void PhysicsEngine::step(Rocket& rocket, double dt, std::span<const Asteroid> as
 
 /// @brief Runs a full-flight simulation episode for evaluation.
 /// @param rocket Rocket instance used for simulation.
-/// @param neural_net_weights Neural network weights controlling guidance.
-/// @return Final rocket y-position at episode end.
-double PhysicsEngine::simulate_full_flight(Rocket& rocket, const std::vector<double>& neural_net_weights) {
-    (void)neural_net_weights;
+/// @param weights Neural network weights controlling guidance.
+/// @param asteroids Obstacles used for lidar updates during rollout.
+/// @return Fitness score computed from survival, target proximity, and remaining fuel.
+double PhysicsEngine::simulate_full_flight(Rocket& rocket, const std::vector<double>& weights, std::span<const Asteroid> asteroids) {
+    NeuralNetwork nn{};
 
-    constexpr double dt = 0.02;
-    constexpr double max_sim_time = 120.0;
+    constexpr double dt{0.02};
+    constexpr double max_sim_time{120.0};
+    constexpr double target_x{0.0};
+    constexpr double target_y{0.0};
 
     rocket.reset();
+    replay_frames_.clear();
+    replay_frames_.reserve(static_cast<std::size_t>(max_sim_time / dt) + 1U);
+    replay_frames_.push_back(state_broadcaster_.serialize_state(rocket, asteroids));
 
-    for (double t = 0.0; t < max_sim_time && rocket.is_alive(); t += dt) {
-        step(rocket, dt, std::span<const Asteroid>{});
+    double time_survived{0.0};
+
+    for (double t = 0.0; t < max_sim_time; t += dt) {
+        if (!rocket.is_alive()) {
+            break;
+        }
+
+        const std::vector<double> inputs{rocket.get_sensor_data(target_x, target_y)};
+        const auto [thrust, gimbal] = nn.feed_forward(inputs, weights);
+        rocket.current_thrust_percent = thrust * 100.0;
+        rocket.current_gimbal_angle = (gimbal - 0.5) * 2.0 * RocketConfig::max_gimbal_angle;
+        step(rocket, dt, asteroids);
+        replay_frames_.push_back(state_broadcaster_.serialize_state(rocket, asteroids));
+        time_survived += dt;
     }
 
-    return rocket.y;
+    if (!rocket.is_alive()) {
+        return 1.0 + (time_survived * 0.1);
+    }
+
+    const double target_distance = std::abs(target_x - rocket.x) + std::abs(target_y - rocket.y) + 1.0;
+    return (1000.0 / target_distance) + (rocket.fuel * 0.05);
 }

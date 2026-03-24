@@ -1,0 +1,69 @@
+#include "GeneticManager.h"
+#include "PhysicsEngine.h"
+#include "Rocket.h"
+
+#include <algorithm>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <string>
+#include <vector>
+
+/// @brief Runs the evolutionary training loop and prints best fitness each generation.
+/// @return Process exit code.
+int main() {
+    constexpr std::size_t population_size{50};
+    constexpr std::size_t generation_count{100};
+    constexpr std::size_t input_count{12};
+    constexpr std::size_t hidden_count{16};
+    constexpr std::size_t output_count{2};
+    constexpr std::size_t weight_count{(input_count * hidden_count) + hidden_count + (hidden_count * output_count) + output_count};
+    constexpr double mutation_rate{0.08};
+
+    auto physics_engine = std::make_unique<PhysicsEngine>();
+    auto genetic_manager = std::make_unique<GeneticManager>(population_size, weight_count);
+    constexpr std::span<const Asteroid> asteroids{};
+
+    double global_best_fitness{-std::numeric_limits<double>::infinity()};
+    std::vector<double> global_best_weights{};
+    global_best_weights.reserve(weight_count);
+
+    for (std::size_t generation{0}; generation < generation_count; ++generation) {
+        std::vector<double> fitness_scores{};
+        fitness_scores.reserve(population_size);
+
+        double best_fitness{-std::numeric_limits<double>::infinity()};
+
+        for (const std::vector<double>& weights : genetic_manager->population()) {
+            Rocket rocket{};
+            const double fitness{physics_engine->simulate_full_flight(rocket, weights, asteroids)};
+            fitness_scores.push_back(fitness);
+            best_fitness = std::max(best_fitness, fitness);
+
+            if (fitness > global_best_fitness) {
+                global_best_fitness = fitness;
+                global_best_weights = weights;
+            }
+        }
+
+        std::cout << "Generation " << generation + 1 << " best fitness: " << best_fitness << '\n';
+        genetic_manager->evolve_generation(fitness_scores, mutation_rate);
+    }
+
+    Rocket best_rocket{};
+    physics_engine->simulate_full_flight(best_rocket, global_best_weights, asteroids);
+
+    const std::span<const std::string> frames{physics_engine->replay_frames()};
+    std::ofstream output{"best_flight.json", std::ios::out | std::ios::trunc};
+    output << "[\n";
+    for (std::size_t i{0}; i < frames.size(); ++i) {
+        output << frames[i];
+        if (i + 1U < frames.size()) {
+            output << ",\n";
+        }
+    }
+    output << "\n]";
+
+    return 0;
+}
