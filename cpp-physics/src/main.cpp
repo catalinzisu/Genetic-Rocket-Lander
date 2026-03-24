@@ -4,11 +4,13 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <string>
+#include <span>
 #include <vector>
 
 /// @brief Runs the evolutionary training loop and prints best fitness each generation.
@@ -24,7 +26,13 @@ int main() {
 
     auto physics_engine = std::make_unique<PhysicsEngine>();
     auto genetic_manager = std::make_unique<GeneticManager>(population_size, weight_count);
-    constexpr std::span<const Asteroid> asteroids{};
+    const std::vector<Asteroid> training_asteroids{
+        Asteroid{100.0, 300.0, 50.0},
+        Asteroid{-50.0, 600.0, 70.0}
+    };
+    const std::span<const Asteroid> asteroid_span{training_asteroids};
+
+    std::filesystem::create_directories("data");
 
     double global_best_fitness{-std::numeric_limits<double>::infinity()};
     std::vector<double> global_best_weights{};
@@ -38,7 +46,7 @@ int main() {
 
         for (const std::vector<double>& weights : genetic_manager->population()) {
             Rocket rocket{};
-            const double fitness{physics_engine->simulate_full_flight(rocket, weights, asteroids)};
+            const double fitness{physics_engine->simulate_full_flight(rocket, weights, asteroid_span)};
             fitness_scores.push_back(fitness);
             best_fitness = std::max(best_fitness, fitness);
 
@@ -53,10 +61,10 @@ int main() {
     }
 
     Rocket best_rocket{};
-    physics_engine->simulate_full_flight(best_rocket, global_best_weights, asteroids);
+    physics_engine->simulate_full_flight(best_rocket, global_best_weights, asteroid_span);
 
     const std::span<const std::string> frames{physics_engine->replay_frames()};
-    std::ofstream output{"best_flight.json", std::ios::out | std::ios::trunc};
+    std::ofstream output{"data/best_flight.json", std::ios::out | std::ios::trunc};
     output << "[\n";
     for (std::size_t i{0}; i < frames.size(); ++i) {
         output << frames[i];
@@ -66,7 +74,7 @@ int main() {
     }
     output << "\n]";
 
-    std::ofstream weights_output{"trained_weights.bin", std::ios::out | std::ios::binary | std::ios::trunc};
+    std::ofstream weights_output{"data/trained_weights.bin", std::ios::out | std::ios::binary | std::ios::trunc};
     const std::uint64_t weight_count_binary{static_cast<std::uint64_t>(global_best_weights.size())};
     weights_output.write(reinterpret_cast<const char*>(&weight_count_binary), sizeof(weight_count_binary));
     if (!global_best_weights.empty()) {

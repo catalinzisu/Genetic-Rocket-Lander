@@ -167,9 +167,18 @@ double PhysicsEngine::simulate_full_flight(Rocket& rocket, const std::vector<dou
     replay_frames_.push_back(state_broadcaster_.serialize_state(rocket, asteroids));
 
     double time_survived{0.0};
+    const auto distance_score_from_origin = [&rocket]() {
+        const double distance = std::hypot(rocket.x, rocket.y);
+        return 10.0 / (distance + 1.0);
+    };
+    const auto collided_with_asteroid = [&rocket, asteroids]() {
+        return std::ranges::any_of(asteroids, [&rocket](const Asteroid& asteroid) {
+            return std::hypot(rocket.x - asteroid.x, rocket.y - asteroid.y) < asteroid.radius;
+        });
+    };
 
     for (double t = 0.0; t < max_sim_time; t += dt) {
-        if (rocket.is_crashed() || rocket.landed) {
+        if (rocket.is_crashed()) {
             break;
         }
 
@@ -180,6 +189,11 @@ double PhysicsEngine::simulate_full_flight(Rocket& rocket, const std::vector<dou
         step(rocket, dt, asteroids);
         replay_frames_.push_back(state_broadcaster_.serialize_state(rocket, asteroids));
         time_survived += dt;
+
+        if (collided_with_asteroid()) {
+            rocket.crashed = true;
+            break;
+        }
 
         if (rocket.landed) {
             const bool is_soft_landing =
@@ -193,7 +207,7 @@ double PhysicsEngine::simulate_full_flight(Rocket& rocket, const std::vector<dou
             }
 
             rocket.crashed = true;
-            return 0.1;
+            return distance_score_from_origin();
         }
     }
 

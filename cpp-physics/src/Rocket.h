@@ -16,8 +16,8 @@ struct RocketConfig {
     static constexpr double max_thrust{850000.0};
     static constexpr double fuel_consumption_rate{250.0};
     static constexpr double max_gimbal_angle{0.349};
-    static constexpr double max_landing_velocity{-5.0};
-    static constexpr double max_landing_angle{0.2};
+    static constexpr double max_landing_velocity{-5.0}; // m/s
+    static constexpr double max_landing_angle{0.2};    // radians (~11 degrees)
 };
 
 class Rocket {

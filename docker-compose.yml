@@ -1,0 +1,20 @@
+version: '3.8'
+
+services:
+  # Serviciul 1: Motorul de fizică și AI (C++)
+  physics-engine:
+    build:
+      context: ./cpp-physics    # <--- Îi spunem să caute codul în subfolder
+      dockerfile: Dockerfile    # <--- Fișierul de instrucțiuni e acolo
+    container_name: rocket_physics_cpu
+    volumes:
+      # Mapăm folderul curent (rădăcina) la folderul de date din container
+      # Astfel, JSON-ul va apărea în folderul mare, unde îl vede și Python
+      - .:/app/data
+    command: ./rocket_sim
+
+  # Serviciul 2: Vizualizatorul (Îl vom adăuga imediat ce terminăm cu C++)
+  # visualization:
+  #   build: ./python-viz
+  #   depends_on:
+  #     - physics-engine
