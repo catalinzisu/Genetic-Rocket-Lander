@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <vector>
 #include <span>
 #include <cstdint>
@@ -20,6 +21,8 @@ struct RocketConfig {
 class Rocket {
 public:
     Rocket() = default;
+
+    /// @brief Resets all rocket state to initial simulation values.
     void reset();
 
     double x{0.0};
@@ -31,8 +34,17 @@ public:
     double fuel{0.0};
     double current_thrust_percent{0.0};
     double current_gimbal_angle{0.0};
+    std::array<double, 7> lidar_distances{200.0, 200.0, 200.0, 200.0, 200.0, 200.0, 200.0};
 
-    [[nodiscard]] std::vector<double> get_sensor_data(double target_x, double target_y, std::span<const Asteroid> asteroids) const;
+    /// @brief Returns sensor input vector for the navigation model.
+    /// @param target_x Target x-position in world space.
+    /// @param target_y Target y-position in world space.
+    /// @return A vector expected to contain 12 normalized inputs: 5 basic state/target inputs + 7 ray distances.
+    /// @note The 7 normalized ray distance inputs are produced by the physics engine and filled outside this class.
+    [[nodiscard]] std::vector<double> get_sensor_data(double target_x, double target_y) const;
+
+    /// @brief Indicates whether the rocket is still within valid simulation bounds.
+    /// @return True when the rocket is alive; otherwise false.
     [[nodiscard]] bool is_alive() const;
 
 private:

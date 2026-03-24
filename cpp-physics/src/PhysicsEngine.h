@@ -11,7 +11,7 @@ struct Environment {
 class PhysicsEngine {
 public:
     PhysicsEngine();
-    void step(Rocket& rocket, double dt);
+    void step(Rocket& rocket, double dt, std::span<const Asteroid> asteroids);
     double simulate_full_flight(Rocket& rocket, const std::vector<double>& neural_net_weights);
     void set_wind(double wind_x);
 
@@ -25,4 +25,5 @@ private:
     };
 
     Derivatives compute_derivatives(const Rocket& state, double thrust, double gimbal);
+    void update_lidar(Rocket& rocket, std::span<const Asteroid> asteroids);
 };

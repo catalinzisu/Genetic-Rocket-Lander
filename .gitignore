@@ -30,3 +30,9 @@ ENV/
 # === OS Files ===
 .DS_Store
 Thumbs.db
+
+cpp-physics/.github/
+
+out/
+CMakeSettings.json
+CMakeUserPresets.json
