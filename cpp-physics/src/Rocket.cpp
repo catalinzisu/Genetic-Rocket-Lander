@@ -7,11 +7,11 @@
 
 /// @brief Resets the rocket state to initial launch conditions.
 void Rocket::reset() {
-    x = 0.0;
-    y = 0.0;
+    x = 200.0;
+    y = 500.0;
     vx = 0.0;
     vy = 0.0;
-    angle = 0.0;
+    angle = -0.5;
     angular_velocity = 0.0;
     fuel = config.max_fuel;
     current_thrust_percent = 0.0;
@@ -53,6 +53,10 @@ std::vector<double> Rocket::get_sensor_data(
 /// @return True when outside horizontal bounds, too far below ground, or collision-crashed.
 bool Rocket::is_crashed() const {
     if (x < -2000.0 || x > 2000.0) {
+        return true;
+    }
+
+    if (y > 5000.0 || std::abs(x) > 5000.0) {
         return true;
     }
 

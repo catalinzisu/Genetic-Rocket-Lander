@@ -3,7 +3,7 @@ FROM gcc:13 AS builder
 RUN apt-get update && apt-get install -y cmake
 WORKDIR /app
 COPY . .
-RUN mkdir build && cd build && cmake .. && make
+RUN rm -rf build && mkdir build && cd build && cmake .. && make
 
 # ETAPA 2: Run (Ospătarul - acum folosim tot GCC 13 pentru compatibilitate totală)
 FROM gcc:13

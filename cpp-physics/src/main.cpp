@@ -16,8 +16,10 @@
 /// @brief Runs the evolutionary training loop and prints best fitness each generation.
 /// @return Process exit code.
 int main() {
-    constexpr std::size_t population_size{50};
-    constexpr std::size_t generation_count{100};
+    std::cout << std::unitbuf;
+
+    constexpr std::size_t population_size{100};
+    constexpr std::size_t generation_count{200};
     constexpr std::size_t input_count{12};
     constexpr std::size_t hidden_count{16};
     constexpr std::size_t output_count{2};
@@ -39,6 +41,8 @@ int main() {
     global_best_weights.reserve(weight_count);
 
     for (std::size_t generation{0}; generation < generation_count; ++generation) {
+        std::cout << "Starting Generation " << generation + 1 << "..." << '\n';
+
         std::vector<double> fitness_scores{};
         fitness_scores.reserve(population_size);
 
@@ -57,6 +61,7 @@ int main() {
         }
 
         std::cout << "Generation " << generation + 1 << " best fitness: " << best_fitness << '\n';
+        std::cout << "Generation " << generation + 1 << " completed." << '\n';
         genetic_manager->evolve_generation(fitness_scores, mutation_rate);
     }
 
