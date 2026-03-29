@@ -1,39 +1,36 @@
 #pragma once
 
 #include <cstddef>
+#include <limits>
 #include <random>
 #include <span>
 #include <vector>
 
-/// @brief Manages population-based evolution of neural-network weights.
 class GeneticManager {
 public:
-    /// @brief Creates a genetic manager with randomized initial population.
-    /// @param population_size Number of individuals to track.
-    /// @param weight_count Number of weights per individual.
     GeneticManager(std::size_t population_size, std::size_t weight_count);
 
-    /// @brief Returns a read-only view of the current population.
-    /// @return Span of individuals, each represented by a vector of weights.
     [[nodiscard]] std::span<const std::vector<double>> population() const;
 
-    /// @brief Applies Gaussian mutation to an individual's weights.
-    /// @param weights Weight vector to mutate.
-    /// @param mutation_rate Probability per weight to apply mutation.
-    void mutate(std::vector<double>& weights, double mutation_rate);
-
-    /// @brief Combines two parent individuals to produce one child.
-    /// @param p1 First parent weights.
-    /// @param p2 Second parent weights.
-    /// @return Child weight vector created via uniform crossover.
+    void mutate(std::vector<double>& weights, double mutation_rate, double mutation_strength = 0.1);
     [[nodiscard]] std::vector<double> crossover(const std::vector<double>& p1, const std::vector<double>& p2);
 
-    /// @brief Produces the next generation from fitness scores.
-    /// @param fitness_scores Fitness value for each individual in the current population.
-    /// @param mutation_rate Mutation rate applied to produced children.
-    void evolve_generation(std::span<const double> fitness_scores, double mutation_rate);
+    // Tournament selection (size 5) is used internally.
+    void evolve_generation(std::span<const double> fitness_scores, double mutation_rate, bool stagnation_detected);
+
+    // keep_percentage = fraction to keep (e.g. 0.01 keeps top 1%)
+    void reseed_population(double keep_percentage);
 
 private:
+    [[nodiscard]] std::vector<double> create_random_individual(std::size_t weight_count);
+
     std::vector<std::vector<double>> population_{};
     std::mt19937 rng_{};
+
+    double best_fitness_seen_{-std::numeric_limits<double>::infinity()};
+    std::size_t stagnant_generations_{0};
+    std::vector<double> champion_weights_{};
+
+    // Cached from last evolve call so reseed can preserve top K.
+    std::vector<double> last_fitness_scores_{};
 };

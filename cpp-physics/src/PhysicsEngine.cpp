@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <ranges>
 
 /// @brief Constructs a physics engine with default environment parameters.
@@ -34,7 +35,7 @@ PhysicsEngine::Derivatives PhysicsEngine::compute_derivatives(const Rocket& stat
     const double thrust_force = (thrust / 100.0) * RocketConfig::max_thrust;
 
     // Angle convention: 0 rad means rocket points up (positive Y).
-    const double thrust_angle = state.angle + gimbal + (M_PI / 2.0);
+    const double thrust_angle = state.angle + gimbal + (std::numbers::pi / 2.0);
 
     const double ax = (thrust_force * std::cos(thrust_angle)) / mass;
     const double ay = (thrust_force * std::sin(thrust_angle)) / mass - env.gravity;
@@ -155,7 +156,7 @@ void PhysicsEngine::step(Rocket& rocket, double dt, std::span<const Asteroid> as
         rocket.landed = true;
     }
 
-    if (rocket.y > 5000.0 || std::abs(rocket.x) > 5000.0) {
+    if (rocket.y > 20000.0 || std::abs(rocket.x) > 5000.0) {
         rocket.crashed = true;
     }
 
@@ -169,45 +170,40 @@ void PhysicsEngine::step(Rocket& rocket, double dt, std::span<const Asteroid> as
 /// @param weights Neural network weights controlling guidance.
 /// @param asteroids Obstacles used for lidar updates during rollout.
 /// @return Fitness score computed from survival, target proximity, and remaining fuel.
-double PhysicsEngine::simulate_full_flight(Rocket& rocket, const std::vector<double>& weights, std::span<const Asteroid> asteroids) {
+double PhysicsEngine::simulate_full_flight(
+    Rocket& rocket,
+    const std::vector<double>& weights,
+    std::span<const Asteroid> asteroids,
+    const bool record_replay) {
     NeuralNetwork nn{};
 
-    constexpr double dt{0.02};
-    constexpr double max_sim_time{100.0};
+    // Fast training mode, full-fidelity replay mode.
+    const double dt{record_replay ? 0.02 : 0.04};
+    const double max_sim_time{record_replay ? 85.0 : 55.0};
+
     constexpr double target_x{0.0};
     constexpr double target_y{0.0};
 
+    constexpr double max_y{10500.0};
+    constexpr double min_x{-2000.0};
+    constexpr double max_x{2000.0};
+
     rocket.reset();
-    replay_frames_.clear();
-    replay_frames_.reserve(static_cast<std::size_t>(max_sim_time / dt) + 1U);
-    replay_frames_.push_back(state_broadcaster_.serialize_state(rocket, asteroids));
 
-    const double start_x{rocket.x};
-    const double start_y{rocket.y};
+    if (record_replay) {
+        replay_frames_.clear();
+        replay_frames_.reserve(static_cast<std::size_t>(max_sim_time / dt) + 1U);
+        replay_frames_.push_back(state_broadcaster_.serialize_state(rocket, asteroids));
+    }
+
+    const double start_distance{std::hypot(rocket.x, rocket.y)};
+    double previous_distance{start_distance};
+    double previous_abs_x_error{std::abs(target_x - rocket.x)};
+    double min_abs_x_error{previous_abs_x_error};
+    double shaping_fitness{0.0};
+    bool asteroid_collision{false};
     double time_survived{0.0};
-    bool fuel_depleted_high_altitude{false};
-
-    // Huge initial negative penalty ("debt").
-    double fitness_score{-20000.0};
-
-    const auto distance_to_target = [&rocket, target_x, target_y]() {
-        return std::hypot(target_x - rocket.x, target_y - rocket.y);
-    };
-
-    const auto crash_distance_score = [&distance_to_target]() {
-        const double distance = distance_to_target();
-        return 10.0 / (distance + 1.0);
-    };
-
-    const auto apply_fuel_penalty = [&fuel_depleted_high_altitude](const double fitness) {
-        return fuel_depleted_high_altitude ? fitness * 0.1 : fitness;
-    };
-
-    const auto finalize_score = [&apply_fuel_penalty](const double raw_score, const bool is_soft_landing) {
-        const double penalized = apply_fuel_penalty(raw_score);
-        // Enforce: only successful soft landing can become positive.
-        return is_soft_landing ? penalized : std::min(penalized, -1.0);
-    };
+    std::size_t step_counter{0};
 
     const auto collided_with_asteroid = [&rocket, asteroids]() {
         return std::ranges::any_of(asteroids, [&rocket](const Asteroid& asteroid) {
@@ -215,7 +211,6 @@ double PhysicsEngine::simulate_full_flight(Rocket& rocket, const std::vector<dou
         });
     };
 
-    std::size_t step_counter{0};
     while (time_survived < max_sim_time && !rocket.landed) {
         ++step_counter;
         if (step_counter > 10'000U) {
@@ -227,66 +222,118 @@ double PhysicsEngine::simulate_full_flight(Rocket& rocket, const std::vector<dou
             break;
         }
 
-        const double velocity_magnitude{std::hypot(rocket.vx, rocket.vy)};
-        if (std::isnan(rocket.y) || std::isnan(velocity_magnitude)) {
+        const double speed_now{std::hypot(rocket.vx, rocket.vy)};
+        if (!std::isfinite(rocket.x) || !std::isfinite(rocket.y) || !std::isfinite(speed_now)) {
             rocket.crashed = true;
             break;
         }
 
-        const std::vector<double> inputs{rocket.get_sensor_data(target_x, target_y)};
+        const auto inputs{rocket.get_sensor_data(target_x, target_y)};
         const auto [thrust, gimbal] = nn.feed_forward(inputs, weights);
         rocket.current_thrust_percent = thrust * 100.0;
         rocket.current_gimbal_angle = (gimbal - 0.5) * 2.0 * RocketConfig::max_gimbal_angle;
 
         step(rocket, dt, asteroids);
-        replay_frames_.push_back(state_broadcaster_.serialize_state(rocket, asteroids));
-        time_survived += dt;
 
-        if (rocket.fuel <= 0.0 && rocket.y > 20.0) {
-            fuel_depleted_high_altitude = true;
+        const double current_distance{std::hypot(rocket.x, rocket.y)};
+        const double current_abs_x_error{std::abs(target_x - rocket.x)};
+        shaping_fitness += (previous_distance - current_distance) * 1.0;
+        if (current_abs_x_error < previous_abs_x_error) {
+            shaping_fitness += (previous_abs_x_error - current_abs_x_error) * 1.2;
+        } else {
+            shaping_fitness -= (current_abs_x_error - previous_abs_x_error) * 3.0;
+        }
+        min_abs_x_error = std::min(min_abs_x_error, current_abs_x_error);
+
+        const double target_dx{target_x - rocket.x};
+        if ((target_dx * rocket.vx) < 0.0) {
+            shaping_fitness -= 0.5 * std::abs(rocket.vx);
         }
 
-        // Debt reduction shaping: survive + move + conserve fuel.
-        const double distance_from_start = std::hypot(rocket.x - start_x, rocket.y - start_y);
-        fitness_score += 0.8; // survival reward per step
-        fitness_score += std::min(distance_from_start * 0.002, 2.0); // movement reward
-        fitness_score += (rocket.fuel / RocketConfig::max_fuel) * 0.2; // fuel conservation reward
+        previous_distance = current_distance;
+        previous_abs_x_error = current_abs_x_error;
+
+        if (record_replay) {
+            replay_frames_.push_back(state_broadcaster_.serialize_state(rocket, asteroids));
+        }
+
+        time_survived += dt;
+
+        if (rocket.y > max_y || rocket.x < min_x || rocket.x > max_x) {
+            rocket.crashed = true;
+            break;
+        }
 
         if (collided_with_asteroid()) {
             rocket.crashed = true;
-            return finalize_score(fitness_score + crash_distance_score(), false);
+            asteroid_collision = true;
+            break;
         }
 
-        if (time_survived >= 5.0 && distance_from_start <= 10.0) {
-            rocket.crashed = true;
-            return finalize_score(fitness_score + (1.0 / (distance_to_target() + 1.0)), false);
-        }
+        // Training-only early rejection of clearly bad trajectories.
+        if (!record_replay) {
+            const double current_distance = std::hypot(rocket.x, rocket.y);
 
-        if (rocket.landed) {
-            const bool is_soft_landing =
-                (rocket.vy > -5.0) &&
-                (std::abs(rocket.vx) < 2.0) &&
-                (std::abs(rocket.angle) < 0.2);
-
-            if (is_soft_landing) {
-                const double base_distance_score = 1000.0 / (distance_to_target() + 1.0);
-                const double fuel_bonus = rocket.fuel * 0.1;
-                return finalize_score(fitness_score + base_distance_score + fuel_bonus + 10000.0, true);
+            if (time_survived > 8.0 && rocket.y > 10200.0 && rocket.vy >= 0.0) {
+                rocket.crashed = true;
+                break;
             }
 
-            const double speed = std::hypot(rocket.vx, rocket.vy);
-            const double speed_reward = 2000.0 / (std::pow(speed, 2.0) + 1.0);
-            const double angle_reward = 50.0 / (std::abs(rocket.angle) + 1.0);
-
-            rocket.crashed = true;
-            return finalize_score(fitness_score + crash_distance_score() + speed_reward + angle_reward, false);
+            if (time_survived > 12.0 && current_distance > (start_distance + 1500.0)) {
+                rocket.crashed = true;
+                break;
+            }
         }
     }
 
-    if (rocket.is_crashed()) {
-        return finalize_score(fitness_score + crash_distance_score(), false);
+    const double final_distance{std::hypot(rocket.x - target_x, rocket.y - target_y)};
+    const double final_speed{std::hypot(rocket.vx, rocket.vy)};
+    const double final_abs_x_error{std::abs(rocket.x - target_x)};
+    const double vertical_impact_speed{std::max(0.0, -rocket.vy)};
+    const double horizontal_impact_speed{std::abs(rocket.vx)};
+    shaping_fitness = std::clamp(shaping_fitness, -2500.0, 2500.0);
+    double fitness = shaping_fitness;
+    fitness -= 8.0 * final_distance;
+    fitness -= 55.0 * final_abs_x_error;
+    fitness -= 16.0 * final_speed;
+    fitness -= 120.0 * vertical_impact_speed;
+    fitness -= 45.0 * horizontal_impact_speed;
+    fitness -= 450.0 * std::abs(rocket.angle);
+
+    const bool is_soft_landing =
+        rocket.landed &&
+        (std::abs(rocket.x - target_x) < 30.0) &&
+        (std::abs(rocket.vx) < 2.0) &&
+        (rocket.vy > -5.0) &&
+        (std::abs(rocket.angle) < 0.2);
+
+    if (rocket.landed && !is_soft_landing) {
+        rocket.crashed = true;
     }
 
-    const double target_distance = distance_to_target() + 1.0;
-    return finalize_score(fitness_score + (1000.0 / target_distance) + (rocket.fuel * 0.05), false);
+    if (is_soft_landing) {
+        fitness += 65000.0;
+    } else if (rocket.crashed) {
+        fitness -= 9000.0;
+        fitness -= 80.0 * final_speed;
+        if (asteroid_collision) {
+            fitness -= 25000.0;
+        }
+        if (final_abs_x_error > 250.0) {
+            fitness -= 8000.0;
+        }
+        if (min_abs_x_error > 120.0) {
+            fitness -= 6000.0;
+        }
+    } else if (!rocket.landed) {
+        const double non_landing_penalty =
+            22000.0 +
+            (8.0 * final_distance) +
+            (90.0 * final_speed) +
+            (70.0 * final_abs_x_error);
+        fitness -= non_landing_penalty;
+        fitness = std::min(fitness, -18000.0 - (4.0 * final_distance));
+    }
+
+    return fitness;
 }

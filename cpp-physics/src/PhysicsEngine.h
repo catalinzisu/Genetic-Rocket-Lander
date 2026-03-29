@@ -28,7 +28,11 @@ public:
     /// @param weights Neural network weights controlling guidance.
     /// @param asteroids Obstacles used for lidar updates during rollout.
     /// @return Fitness score computed from survival, target proximity, and remaining fuel.
-    double simulate_full_flight(Rocket& rocket, const std::vector<double>& weights, std::span<const Asteroid> asteroids);
+    double simulate_full_flight(
+        Rocket& rocket,
+        const std::vector<double>& weights,
+        std::span<const Asteroid> asteroids,
+        bool record_replay = false);
 
     /// @brief Sets horizontal wind velocity used by the simulation.
     /// @param wind_x Wind speed along the x-axis in world units per second.

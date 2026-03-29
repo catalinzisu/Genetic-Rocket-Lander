@@ -43,9 +43,9 @@ public:
     /// @brief Returns sensor input vector for the navigation model.
     /// @param target_x Target x-position in world space.
     /// @param target_y Target y-position in world space.
-    /// @return A vector expected to contain 12 normalized inputs: 5 basic state/target inputs + 7 ray distances.
+    /// @return A fixed-size vector of 12 normalized inputs: 5 basic state/target inputs + 7 ray distances.
     /// @note The 7 normalized ray distance inputs are produced by the physics engine and filled outside this class.
-    [[nodiscard]] std::vector<double> get_sensor_data(double target_x, double target_y) const;
+    [[nodiscard]] std::array<double, 12> get_sensor_data(double target_x, double target_y) const;
 
     /// @brief Indicates whether the rocket is currently in a crashed state.
     /// @return True when crashed due to bounds violation or collision; otherwise false.
