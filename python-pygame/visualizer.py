@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import json
 import math
 import random
@@ -513,11 +514,74 @@ def create_asteroid_style(seed: int) -> AsteroidStyle:
     )
 
 
-def get_asteroid_style(index: int, styles: dict[int, AsteroidStyle]) -> AsteroidStyle:
-    style = styles.get(index)
+def parse_color_triplet(value: Any) -> tuple[int, int, int] | None:
+    if isinstance(value, (list, tuple)) and len(value) == 3:
+        try:
+            return (
+                int(clamp(float(value[0]), 0.0, 255.0)),
+                int(clamp(float(value[1]), 0.0, 255.0)),
+                int(clamp(float(value[2]), 0.0, 255.0)),
+            )
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def asteroid_style_key(asteroid: dict[str, Any], index: int) -> str:
+    for key in ("id", "asteroid_id", "uid", "name"):
+        if key in asteroid:
+            return f"{key}:{asteroid[key]}"
+    if "seed" in asteroid:
+        return f"seed:{asteroid['seed']}"
+    return f"index:{index}"
+
+
+def asteroid_seed_from_data(asteroid: dict[str, Any], style_key: str) -> int:
+    raw_seed = asteroid.get("seed", asteroid.get("style_seed"))
+    if isinstance(raw_seed, (int, float)):
+        return int(raw_seed)
+
+    digest = hashlib.blake2s(style_key.encode("utf-8"), digest_size=4).digest()
+    return int.from_bytes(digest, byteorder="little", signed=False)
+
+
+def get_asteroid_style(style_key: str, asteroid: dict[str, Any], styles: dict[str, AsteroidStyle]) -> AsteroidStyle:
+    style = styles.get(style_key)
     if style is None:
-        style = create_asteroid_style(1000 + index * 97)
-        styles[index] = style
+        style = create_asteroid_style(asteroid_seed_from_data(asteroid, style_key))
+
+        radial_multipliers = asteroid.get("radial_multipliers")
+        if isinstance(radial_multipliers, list) and len(radial_multipliers) >= 3:
+            parsed_multipliers: list[float] = []
+            for multiplier in radial_multipliers:
+                try:
+                    parsed_multipliers.append(clamp(float(multiplier), 0.45, 1.6))
+                except (TypeError, ValueError):
+                    parsed_multipliers = []
+                    break
+            if parsed_multipliers:
+                style = AsteroidStyle(
+                    radial_multipliers=tuple(parsed_multipliers),
+                    ridge_pairs=style.ridge_pairs,
+                    base_color=style.base_color,
+                    shadow_color=style.shadow_color,
+                    highlight_color=style.highlight_color,
+                )
+
+        base_color = parse_color_triplet(asteroid.get("base_color"))
+        shadow_color = parse_color_triplet(asteroid.get("shadow_color"))
+        highlight_color = parse_color_triplet(asteroid.get("highlight_color"))
+        shared_color = parse_color_triplet(asteroid.get("color"))
+
+        style = AsteroidStyle(
+            radial_multipliers=style.radial_multipliers,
+            ridge_pairs=style.ridge_pairs,
+            base_color=base_color or shared_color or style.base_color,
+            shadow_color=shadow_color or style.shadow_color,
+            highlight_color=highlight_color or style.highlight_color,
+        )
+
+        styles[style_key] = style
     return style
 
 
@@ -525,7 +589,7 @@ def draw_asteroids(
     surface: pygame.Surface,
     camera: CameraState,
     asteroids: list[dict[str, Any]],
-    styles: dict[int, AsteroidStyle],
+    styles: dict[str, AsteroidStyle],
     time_sec: float,
 ) -> None:
     for index, asteroid in enumerate(asteroids):
@@ -535,7 +599,8 @@ def draw_asteroids(
         if radius_world <= 0.0:
             continue
 
-        style = get_asteroid_style(index, styles)
+        style_key = asteroid_style_key(asteroid, index)
+        style = get_asteroid_style(style_key, asteroid, styles)
         radius_px = max(2, int(round(radius_world * camera.scale)))
         center_x, center_y = world_to_screen(x, y, camera)
 
@@ -892,14 +957,9 @@ def main() -> int:
     nebulae = build_nebulae(7, visual_rng)
     surface_profile = build_surface_profile(random.Random(404))
     craters = build_craters(random.Random(2026), surface_profile, 22)
-    asteroid_styles: dict[int, AsteroidStyle] = {}
+    asteroid_styles: dict[str, AsteroidStyle] = {}
     particles: list[Particle] = []
     camera = CameraState(scale=WORLD_SCALE, origin_x=SCREEN_WIDTH / 2.0, origin_y=SCREEN_HEIGHT - CAMERA_BOTTOM_MARGIN)
-
-    first_asteroids = frames[0].get("asteroids", [])
-    if isinstance(first_asteroids, list):
-        for asteroid_index in range(len(first_asteroids)):
-            asteroid_styles[asteroid_index] = create_asteroid_style(1000 + asteroid_index * 97)
 
     trail_points = build_trail_points(frames)
     impact_speed, impact_angle_deg = calculate_final_impact_stats(frames)

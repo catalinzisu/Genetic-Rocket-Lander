@@ -22,8 +22,8 @@
 int main() {
     std::cout << std::unitbuf;
 
-    constexpr std::size_t population_size{1000};
-    constexpr std::size_t generation_count{200};
+    constexpr std::size_t population_size{1600};
+    constexpr std::size_t generation_count{450};
     constexpr std::size_t input_count{12};
     constexpr std::size_t hidden_count{16};
     constexpr std::size_t output_count{2};
@@ -40,7 +40,7 @@ int main() {
 
     const std::array<TrainingScenario, 4> training_scenarios{{
         TrainingScenario{0.0, {}},
-        TrainingScenario{0.0, {Asteroid{100.0, 300.0, 50.0}, Asteroid{-50.0, 600.0, 70.0}}},
+        TrainingScenario{0.0, {Asteroid{100.0, 300.0, 50.0}, Asteroid{-50.0, 600.0, 70.0}, Asteroid{180.0, 460.0, 48.0}}},
         TrainingScenario{-8.0, {Asteroid{120.0, 350.0, 55.0}, Asteroid{-90.0, 700.0, 60.0}}},
         TrainingScenario{8.0, {Asteroid{60.0, 280.0, 45.0}, Asteroid{-120.0, 640.0, 75.0}}}
     }};

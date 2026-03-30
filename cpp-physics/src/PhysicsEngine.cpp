@@ -177,9 +177,9 @@ double PhysicsEngine::simulate_full_flight(
     const bool record_replay) {
     NeuralNetwork nn{};
 
-    // Fast training mode, full-fidelity replay mode.
-    const double dt{record_replay ? 0.02 : 0.04};
-    const double max_sim_time{record_replay ? 85.0 : 55.0};
+    // Denser training rollouts, full-fidelity replay mode.
+    const double dt{record_replay ? 0.02 : 0.03};
+    const double max_sim_time{record_replay ? 90.0 : 80.0};
 
     constexpr double target_x{0.0};
     constexpr double target_y{0.0};
@@ -250,6 +250,25 @@ double PhysicsEngine::simulate_full_flight(
             shaping_fitness -= 0.5 * std::abs(rocket.vx);
         }
 
+        // Dense descent-profile shaping to encourage earlier braking burns.
+        const double altitude{std::max(0.0, rocket.y)};
+        const double safe_descent_speed =
+            (altitude > 3000.0) ? -45.0 :
+            (altitude > 1500.0) ? -30.0 :
+            (altitude > 700.0) ? -20.0 :
+            (altitude > 250.0) ? -12.0 :
+            -6.0;
+
+        if (rocket.vy < safe_descent_speed) {
+            shaping_fitness -= (safe_descent_speed - rocket.vy) * 18.0;
+        } else if (altitude < 1200.0) {
+            shaping_fitness += std::min(6.0, (rocket.vy - safe_descent_speed) * 0.8);
+        }
+
+        if (altitude < 800.0) {
+            shaping_fitness -= 120.0 * std::abs(rocket.angle);
+        }
+
         previous_distance = current_distance;
         previous_abs_x_error = current_abs_x_error;
 
@@ -317,7 +336,7 @@ double PhysicsEngine::simulate_full_flight(
         fitness -= 9000.0;
         fitness -= 80.0 * final_speed;
         if (asteroid_collision) {
-            fitness -= 25000.0;
+            fitness -= 9000.0;
         }
         if (final_abs_x_error > 250.0) {
             fitness -= 8000.0;
@@ -332,7 +351,7 @@ double PhysicsEngine::simulate_full_flight(
             (90.0 * final_speed) +
             (70.0 * final_abs_x_error);
         fitness -= non_landing_penalty;
-        fitness = std::min(fitness, -18000.0 - (4.0 * final_distance));
+        fitness = std::min(fitness, -14000.0 - (4.0 * final_distance));
     }
 
     return fitness;
