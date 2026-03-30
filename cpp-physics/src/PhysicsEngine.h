@@ -9,7 +9,6 @@
 struct Environment {
     double gravity = 9.81;
     double air_density = 1.225;
-    double wind_velocity_x = 0.0;
 };
 
 class PhysicsEngine {
@@ -33,10 +32,6 @@ public:
         const std::vector<double>& weights,
         std::span<const Asteroid> asteroids,
         bool record_replay = false);
-
-    /// @brief Sets horizontal wind velocity used by the simulation.
-    /// @param wind_x Wind speed along the x-axis in world units per second.
-    void set_wind(double wind_x);
 
     /// @brief Returns serialized replay frames captured in the last simulation run.
     /// @return Read-only span of JSON state frames.

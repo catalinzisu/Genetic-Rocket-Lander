@@ -12,7 +12,7 @@ public:
     /// @param inputs Normalized sensor inputs (expected size: 12).
     /// @param weights Flat weight/bias buffer.
     /// Layout: input->hidden weights (12*16), hidden biases (16), hidden->output weights (16*2), output biases (2).
-    /// @return Pair of normalized outputs in [0, 1]: {thrust_percent, gimbal_angle}.
+    /// @return Pair of normalized outputs: thrust in [0, 1] and gimbal command in [-1, 1].
     [[nodiscard]] std::pair<double, double> feed_forward(
         std::span<const double> inputs,
         std::span<const double> weights) const;

@@ -8,6 +8,6 @@ echo.
 echo =========================================
 echo 2. DONE! SHOWING REPLAY...
 echo =========================================
-cd python-ai
+cd python-pygame
 uv run visualizer.py
 cd ..

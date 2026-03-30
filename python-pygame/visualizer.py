@@ -45,14 +45,16 @@ LIDAR_RELATIVE_ANGLES = [-0.6, -0.4, -0.2, 0.0, 0.2, 0.4, 0.6]
 
 GROUND_WORLD_Y = 0.0
 LANDING_TARGET_WORLD_X = 0.0
-EARTH_SCALE_MAX_ALTITUDE = 10000.0
+EARTH_MOON_DISTANCE_KM = 384400.0
 
 CAMERA_TOP_MARGIN = 64
 CAMERA_BOTTOM_MARGIN = 88
-CAMERA_MIN_SCALE = 0.14
+CAMERA_MIN_SCALE = 0.01
 CAMERA_MAX_SCALE = 4.6
 CAMERA_FLOOR_WORLD_Y = -20.0
 START_ALTITUDE_HINT = 500.0
+LUNAR_SURFACE_HALF_WIDTH = 9600.0
+LUNAR_SURFACE_DEPTH = 840.0
 
 
 @dataclass(frozen=True)
@@ -330,7 +332,12 @@ def draw_earth_background(surface: pygame.Surface, time_sec: float) -> None:
     surface.blit(cloud_layer, (0, 0))
 
 
-def draw_altitude_scale(surface: pygame.Surface, font: pygame.font.Font, altitude: float) -> None:
+def draw_earth_moon_scale(
+    surface: pygame.Surface,
+    font: pygame.font.Font,
+    altitude_m: float,
+    mission_max_altitude_m: float,
+) -> None:
     x = 46
     top = 44
     bottom = SCREEN_HEIGHT - 120
@@ -341,23 +348,29 @@ def draw_altitude_scale(surface: pygame.Surface, font: pygame.font.Font, altitud
     surface.blit(panel, (x - 24, top - 20))
 
     pygame.draw.line(surface, (168, 206, 255), (x, top), (x, bottom), 2)
-    tick_values = [10000, 7500, 5000, 2500, 1000, 0]
-    for value in tick_values:
-        t = value / EARTH_SCALE_MAX_ALTITUDE
+    tick_values_km = [384400, 300000, 200000, 100000, 50000, 0]
+    for km in tick_values_km:
+        t = clamp(km / EARTH_MOON_DISTANCE_KM, 0.0, 1.0)
         y = top + int(round((1.0 - t) * height))
         pygame.draw.line(surface, (168, 206, 255), (x - 6, y), (x + 10, y), 2)
-        label = font.render(str(value), True, (210, 232, 255))
+        label = font.render(f"{km:,} km", True, (210, 232, 255))
         surface.blit(label, (x + 14, y - 8))
 
-    clamped_alt = clamp(altitude, 0.0, EARTH_SCALE_MAX_ALTITUDE)
-    alt_t = clamped_alt / EARTH_SCALE_MAX_ALTITUDE
+    km_per_meter = EARTH_MOON_DISTANCE_KM / max(1.0, mission_max_altitude_m)
+    virtual_km = clamp(altitude_m, 0.0, mission_max_altitude_m) * km_per_meter
+    alt_t = clamp(virtual_km / EARTH_MOON_DISTANCE_KM, 0.0, 1.0)
     marker_y = top + int(round((1.0 - alt_t) * height))
     pygame.draw.circle(surface, (250, 200, 90), (x, marker_y), 6)
 
     earth_label = font.render("Earth", True, (178, 214, 255))
     moon_label = font.render("Moon", True, (218, 220, 200))
+    dist_label = font.render("Earth-Moon", True, (198, 220, 255))
+    km_label = font.render(f"Now: {virtual_km:,.0f} km", True, (250, 226, 164))
+
     surface.blit(earth_label, (x - 16, top - 26))
     surface.blit(moon_label, (x - 14, bottom + 8))
+    surface.blit(dist_label, (x + 16, top - 42))
+    surface.blit(km_label, (x + 16, bottom + 30))
 
 
 def sample_surface_y(surface_points: list[tuple[float, float]], x: float) -> float:
@@ -370,12 +383,17 @@ def sample_surface_y(surface_points: list[tuple[float, float]], x: float) -> flo
     return GROUND_WORLD_Y - 15.0
 
 
-def build_surface_profile(rng: random.Random, left_world: float = -720.0, right_world: float = 720.0, samples: int = 44) -> list[tuple[float, float]]:
+def build_surface_profile(
+    rng: random.Random,
+    left_world: float = -LUNAR_SURFACE_HALF_WIDTH,
+    right_world: float = LUNAR_SURFACE_HALF_WIDTH,
+    samples: int = 480,
+) -> list[tuple[float, float]]:
     points: list[tuple[float, float]] = []
     for index in range(samples + 1):
         x = lerp(left_world, right_world, index / samples)
         distance = abs(x - LANDING_TARGET_WORLD_X)
-        flat_factor = clamp(distance / 190.0, 0.0, 1.0)
+        flat_factor = clamp(distance / 240.0, 0.0, 1.0)
         offset = rng.uniform(-16.0, 16.0) * flat_factor
         y = GROUND_WORLD_Y - 14.0 + offset
         points.append((x, y))
@@ -384,8 +402,8 @@ def build_surface_profile(rng: random.Random, left_world: float = -720.0, right_
         if abs(x - LANDING_TARGET_WORLD_X) < 100.0:
             points[index] = (x, GROUND_WORLD_Y - 8.0)
 
-    points[0] = (left_world, points[0][1] - 6.0)
-    points[-1] = (right_world, points[-1][1] - 6.0)
+    points[0] = (left_world, points[0][1] - 8.0)
+    points[-1] = (right_world, points[-1][1] - 8.0)
     return points
 
 
@@ -409,15 +427,15 @@ def draw_lunar_surface(
     surface_points: list[tuple[float, float]],
     craters: list[Crater],
 ) -> None:
-    polygon_points = [world_to_screen(surface_points[0][0], CAMERA_FLOOR_WORLD_Y - 220.0, camera)]
+    polygon_points = [world_to_screen(surface_points[0][0], CAMERA_FLOOR_WORLD_Y - LUNAR_SURFACE_DEPTH, camera)]
     polygon_points.extend(world_to_screen(x, y, camera) for x, y in surface_points)
-    polygon_points.append(world_to_screen(surface_points[-1][0], CAMERA_FLOOR_WORLD_Y - 220.0, camera))
+    polygon_points.append(world_to_screen(surface_points[-1][0], CAMERA_FLOOR_WORLD_Y - LUNAR_SURFACE_DEPTH, camera))
 
     pygame.draw.polygon(surface, MOON_SURFACE_COLOR, polygon_points)
 
     # Layered gray bands to create a textured regolith look without a hard y=0 line.
     for layer_index, color in enumerate(MOON_LAYER_COLORS):
-        layer_depth = 22.0 + layer_index * 14.0
+        layer_depth = 30.0 + layer_index * 18.0
         layer_points = [world_to_screen(surface_points[0][0], CAMERA_FLOOR_WORLD_Y - layer_depth, camera)]
         layer_points.extend(world_to_screen(x, y - 2.0 - layer_index * 2.0, camera) for x, y in surface_points)
         layer_points.append(world_to_screen(surface_points[-1][0], CAMERA_FLOOR_WORLD_Y - layer_depth, camera))
@@ -956,10 +974,11 @@ def main() -> int:
     stars = build_stars(230, visual_rng)
     nebulae = build_nebulae(7, visual_rng)
     surface_profile = build_surface_profile(random.Random(404))
-    craters = build_craters(random.Random(2026), surface_profile, 22)
+    craters = build_craters(random.Random(2026), surface_profile, 144)
     asteroid_styles: dict[str, AsteroidStyle] = {}
     particles: list[Particle] = []
     camera = CameraState(scale=WORLD_SCALE, origin_x=SCREEN_WIDTH / 2.0, origin_y=SCREEN_HEIGHT - CAMERA_BOTTOM_MARGIN)
+    mission_max_altitude = max(float(frame.get("rocket", {}).get("y", 0.0)) for frame in frames)
 
     trail_points = build_trail_points(frames)
     impact_speed, impact_angle_deg = calculate_final_impact_stats(frames)
@@ -1008,7 +1027,7 @@ def main() -> int:
 
         draw_background(screen, stars, nebulae, time_sec)
         draw_earth_background(screen, time_sec)
-        draw_altitude_scale(screen, scale_font, rocket_y)
+        draw_earth_moon_scale(screen, scale_font, rocket_y, mission_max_altitude)
         draw_lunar_surface(screen, camera, surface_profile, craters)
         draw_target(screen, camera)
         draw_flight_trail(screen, camera, trail_points, frame_index)

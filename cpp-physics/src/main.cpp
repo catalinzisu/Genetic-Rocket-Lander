@@ -34,15 +34,14 @@ int main() {
     auto genetic_manager = std::make_unique<GeneticManager>(population_size, weight_count);
 
     struct TrainingScenario {
-        double wind_x;
         std::vector<Asteroid> asteroids;
     };
 
     const std::array<TrainingScenario, 4> training_scenarios{{
-        TrainingScenario{0.0, {}},
-        TrainingScenario{0.0, {Asteroid{100.0, 300.0, 50.0}, Asteroid{-50.0, 600.0, 70.0}, Asteroid{180.0, 460.0, 48.0}}},
-        TrainingScenario{-8.0, {Asteroid{120.0, 350.0, 55.0}, Asteroid{-90.0, 700.0, 60.0}}},
-        TrainingScenario{8.0, {Asteroid{60.0, 280.0, 45.0}, Asteroid{-120.0, 640.0, 75.0}}}
+        TrainingScenario{{}},
+        TrainingScenario{{Asteroid{100.0, 300.0, 50.0}, Asteroid{-50.0, 600.0, 70.0}, Asteroid{180.0, 460.0, 48.0}, Asteroid{900.0, 2200.0, 65.0}}},
+        TrainingScenario{{Asteroid{120.0, 350.0, 55.0}, Asteroid{-90.0, 700.0, 60.0}}},
+        TrainingScenario{{Asteroid{60.0, 280.0, 45.0}, Asteroid{-120.0, 640.0, 75.0}}}
     }};
     const std::array<double, 4> scenario_weights{{0.25, 1.5, 1.0, 1.0}};
 
@@ -81,7 +80,6 @@ int main() {
             for (std::size_t scenario_index{0}; scenario_index < active_scenario_count; ++scenario_index) {
                 const auto& scenario = training_scenarios[scenario_index];
                 Rocket rocket{};
-                local_engine.set_wind(scenario.wind_x);
                 const std::span<const Asteroid> scenario_asteroids{scenario.asteroids};
 
                 // Training loop call: no replay during fitness evaluation
@@ -145,7 +143,6 @@ int main() {
 
     Rocket best_rocket{};
     // Final best run: enable replay once
-    physics_engine->set_wind(training_scenarios[1].wind_x);
     physics_engine->simulate_full_flight(best_rocket, global_best_weights, replay_asteroids, true);
 
     const std::span<const std::string> frames{physics_engine->replay_frames()};

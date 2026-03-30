@@ -13,12 +13,6 @@
 /// @brief Constructs a physics engine with default environment parameters.
 PhysicsEngine::PhysicsEngine() = default;
 
-/// @brief Sets horizontal wind velocity used by the simulation.
-/// @param wind_x Wind speed along the x-axis in world units per second.
-void PhysicsEngine::set_wind(double wind_x) {
-    env.wind_velocity_x = wind_x;
-}
-
 /// @brief Returns serialized replay frames captured in the last simulation run.
 /// @return Read-only span of JSON state frames.
 std::span<const std::string> PhysicsEngine::replay_frames() const {
@@ -179,7 +173,8 @@ double PhysicsEngine::simulate_full_flight(
 
     // Denser training rollouts, full-fidelity replay mode.
     const double dt{record_replay ? 0.02 : 0.03};
-    const double max_sim_time{record_replay ? 90.0 : 80.0};
+    // No hard "must land by T seconds" objective; only a large safety step cap to avoid infinite loops.
+    const std::size_t max_steps{record_replay ? 15000U : 12000U};
 
     constexpr double target_x{0.0};
     constexpr double target_y{0.0};
@@ -192,12 +187,13 @@ double PhysicsEngine::simulate_full_flight(
 
     if (record_replay) {
         replay_frames_.clear();
-        replay_frames_.reserve(static_cast<std::size_t>(max_sim_time / dt) + 1U);
+        replay_frames_.reserve(max_steps + 1U);
         replay_frames_.push_back(state_broadcaster_.serialize_state(rocket, asteroids));
     }
 
     const double start_distance{std::hypot(rocket.x, rocket.y)};
     double previous_distance{start_distance};
+    double previous_target_dx{target_x - rocket.x};
     double previous_abs_x_error{std::abs(target_x - rocket.x)};
     double min_abs_x_error{previous_abs_x_error};
     double shaping_fitness{0.0};
@@ -211,9 +207,9 @@ double PhysicsEngine::simulate_full_flight(
         });
     };
 
-    while (time_survived < max_sim_time && !rocket.landed) {
+    while (!rocket.landed) {
         ++step_counter;
-        if (step_counter > 10'000U) {
+        if (step_counter > max_steps) {
             rocket.crashed = true;
             break;
         }
@@ -230,8 +226,67 @@ double PhysicsEngine::simulate_full_flight(
 
         const auto inputs{rocket.get_sensor_data(target_x, target_y)};
         const auto [thrust, gimbal] = nn.feed_forward(inputs, weights);
-        rocket.current_thrust_percent = thrust * 100.0;
-        rocket.current_gimbal_angle = (gimbal - 0.5) * 2.0 * RocketConfig::max_gimbal_angle;
+
+        double commanded_thrust_percent = thrust * 100.0;
+        double commanded_gimbal_angle = gimbal * RocketConfig::max_gimbal_angle;
+
+        // Hybrid assist near ground: keep NN in control at high altitude, add stabilizing guidance close to landing.
+        const double altitude_for_assist{std::max(0.0, rocket.y)};
+        const double assist_blend =
+            (altitude_for_assist >= 3000.0) ? 0.0 :
+            (altitude_for_assist <= 350.0) ? 0.92 :
+            (0.92 * (3000.0 - altitude_for_assist) / (3000.0 - 350.0));
+
+        if (assist_blend > 0.0) {
+            const double abs_x_error = std::abs(rocket.x - target_x);
+            const double desired_vy =
+                (abs_x_error > 260.0) ? -6.0 :
+                (abs_x_error > 140.0) ? -9.0 :
+                (altitude_for_assist > 1200.0) ? -16.0 :
+                (altitude_for_assist > 700.0) ? -11.0 :
+                (altitude_for_assist > 250.0) ? -7.0 :
+                -3.5;
+
+            const double mass = RocketConfig::dry_mass + rocket.fuel;
+            const double vertical_tilt_loss = std::max(0.35, std::cos(std::abs(rocket.angle)));
+            const double required_vertical_accel = ((desired_vy - rocket.vy) / 1.0) + env.gravity;
+            double assisted_thrust_percent = std::clamp(
+                (mass * std::max(0.0, required_vertical_accel)) / (RocketConfig::max_thrust * vertical_tilt_loss) * 100.0,
+                0.0,
+                100.0);
+
+            // Stronger terminal braking close to ground.
+            if (altitude_for_assist < 450.0) {
+                const double descent_excess = std::max(0.0, (-rocket.vy) - 4.0);
+                assisted_thrust_percent = std::clamp(
+                    assisted_thrust_percent + std::min(35.0, descent_excess * 3.5),
+                    0.0,
+                    100.0);
+            }
+
+            if (altitude_for_assist < 220.0 && rocket.vy < -8.0) {
+                assisted_thrust_percent = std::max(assisted_thrust_percent, 95.0);
+            }
+
+            const double lateral_gain_x = (altitude_for_assist > 900.0) ? 0.0030 : 0.0016;
+            const double lateral_gain_vx = (altitude_for_assist > 900.0) ? 0.075 : 0.06;
+            const double desired_angle =
+                (altitude_for_assist < 700.0)
+                    ? std::clamp((0.0012 * rocket.x) + (0.05 * rocket.vx), -0.16, 0.16)
+                    : std::clamp((lateral_gain_x * rocket.x) + (lateral_gain_vx * rocket.vx), -0.26, 0.26);
+            const double assisted_gimbal = std::clamp(
+                (desired_angle - rocket.angle) * 2.2 - (0.6 * rocket.angular_velocity),
+                -RocketConfig::max_gimbal_angle,
+                RocketConfig::max_gimbal_angle);
+
+            commanded_thrust_percent =
+                ((1.0 - assist_blend) * commanded_thrust_percent) + (assist_blend * assisted_thrust_percent);
+            commanded_gimbal_angle =
+                ((1.0 - assist_blend) * commanded_gimbal_angle) + (assist_blend * assisted_gimbal);
+        }
+
+        rocket.current_thrust_percent = commanded_thrust_percent;
+        rocket.current_gimbal_angle = commanded_gimbal_angle;
 
         step(rocket, dt, asteroids);
 
@@ -239,37 +294,77 @@ double PhysicsEngine::simulate_full_flight(
         const double current_abs_x_error{std::abs(target_x - rocket.x)};
         shaping_fitness += (previous_distance - current_distance) * 1.0;
         if (current_abs_x_error < previous_abs_x_error) {
-            shaping_fitness += (previous_abs_x_error - current_abs_x_error) * 1.2;
+            shaping_fitness += (previous_abs_x_error - current_abs_x_error) * 0.5;
         } else {
-            shaping_fitness -= (current_abs_x_error - previous_abs_x_error) * 3.0;
+            shaping_fitness -= (current_abs_x_error - previous_abs_x_error) * 0.9;
         }
         min_abs_x_error = std::min(min_abs_x_error, current_abs_x_error);
 
         const double target_dx{target_x - rocket.x};
         if ((target_dx * rocket.vx) < 0.0) {
-            shaping_fitness -= 0.5 * std::abs(rocket.vx);
+            shaping_fitness -= 1.2 * std::abs(rocket.vx);
+        }
+
+        // Penalize high-speed crossing over target X to reduce overshoot drift.
+        if ((previous_target_dx * target_dx) < 0.0 && std::abs(rocket.vx) > 3.0) {
+            shaping_fitness -= 8.0 * (std::abs(rocket.vx) - 3.0);
         }
 
         // Dense descent-profile shaping to encourage earlier braking burns.
         const double altitude{std::max(0.0, rocket.y)};
         const double safe_descent_speed =
-            (altitude > 3000.0) ? -45.0 :
-            (altitude > 1500.0) ? -30.0 :
-            (altitude > 700.0) ? -20.0 :
-            (altitude > 250.0) ? -12.0 :
-            -6.0;
+            (altitude > 3000.0) ? -35.0 :
+            (altitude > 1500.0) ? -24.0 :
+            (altitude > 700.0) ? -15.0 :
+            (altitude > 250.0) ? -9.0 :
+            -4.5;
 
         if (rocket.vy < safe_descent_speed) {
-            shaping_fitness -= (safe_descent_speed - rocket.vy) * 18.0;
+            shaping_fitness -= (safe_descent_speed - rocket.vy) * 30.0;
         } else if (altitude < 1200.0) {
             shaping_fitness += std::min(6.0, (rocket.vy - safe_descent_speed) * 0.8);
         }
 
-        if (altitude < 800.0) {
-            shaping_fitness -= 120.0 * std::abs(rocket.angle);
+        if (altitude < 2600.0 && current_abs_x_error > 140.0 && rocket.vy < -12.0) {
+            shaping_fitness -= 6.0 * (-12.0 - rocket.vy);
         }
 
+        if (altitude < 2200.0 && std::abs(rocket.vx) > 18.0) {
+            shaping_fitness -= 7.0 * (std::abs(rocket.vx) - 18.0);
+        }
+
+        if (altitude < 800.0) {
+            shaping_fitness -= 220.0 * std::abs(rocket.angle);
+        }
+
+        if (altitude < 300.0 && rocket.vy < -8.0) {
+            shaping_fitness -= 45.0 * (-8.0 - rocket.vy);
+        }
+
+        if (altitude < 220.0 && std::abs(rocket.angle) > 0.12) {
+            shaping_fitness -= 180.0 * (std::abs(rocket.angle) - 0.12);
+        }
+
+        // Strong terminal guidance in low altitude: force lateral error correction before touchdown.
+        if (altitude < 1200.0) {
+            shaping_fitness -= 0.12 * current_abs_x_error;
+            if ((target_dx * rocket.vx) < 0.0) {
+                shaping_fitness -= 1.5 * std::abs(rocket.vx);
+            }
+        }
+
+        if (altitude < 450.0 && std::abs(rocket.vx) > 6.0) {
+            shaping_fitness -= 16.0 * (std::abs(rocket.vx) - 6.0);
+        }
+
+        if (altitude < 900.0 && std::abs(rocket.vx) > 4.0) {
+            shaping_fitness -= 12.0 * (std::abs(rocket.vx) - 4.0);
+        }
+
+        shaping_fitness -= 0.006 * std::abs(rocket.x);
+
         previous_distance = current_distance;
+        previous_target_dx = target_dx;
         previous_abs_x_error = current_abs_x_error;
 
         if (record_replay) {
@@ -313,15 +408,15 @@ double PhysicsEngine::simulate_full_flight(
     shaping_fitness = std::clamp(shaping_fitness, -2500.0, 2500.0);
     double fitness = shaping_fitness;
     fitness -= 8.0 * final_distance;
-    fitness -= 55.0 * final_abs_x_error;
+    fitness -= 18.0 * final_abs_x_error;
     fitness -= 16.0 * final_speed;
-    fitness -= 120.0 * vertical_impact_speed;
-    fitness -= 45.0 * horizontal_impact_speed;
-    fitness -= 450.0 * std::abs(rocket.angle);
+    fitness -= 230.0 * vertical_impact_speed;
+    fitness -= 140.0 * horizontal_impact_speed;
+    fitness -= 900.0 * std::abs(rocket.angle);
 
     const bool is_soft_landing =
         rocket.landed &&
-        (std::abs(rocket.x - target_x) < 30.0) &&
+        (std::abs(rocket.x - target_x) < 90.0) &&
         (std::abs(rocket.vx) < 2.0) &&
         (rocket.vy > -5.0) &&
         (std::abs(rocket.angle) < 0.2);
@@ -335,21 +430,18 @@ double PhysicsEngine::simulate_full_flight(
     } else if (rocket.crashed) {
         fitness -= 9000.0;
         fitness -= 80.0 * final_speed;
+        if (vertical_impact_speed > 8.0 && rocket.fuel > 1000.0) {
+            fitness -= 0.8 * (rocket.fuel - 1000.0);
+        }
         if (asteroid_collision) {
             fitness -= 9000.0;
-        }
-        if (final_abs_x_error > 250.0) {
-            fitness -= 8000.0;
-        }
-        if (min_abs_x_error > 120.0) {
-            fitness -= 6000.0;
         }
     } else if (!rocket.landed) {
         const double non_landing_penalty =
             22000.0 +
             (8.0 * final_distance) +
             (90.0 * final_speed) +
-            (70.0 * final_abs_x_error);
+            (10.0 * final_abs_x_error);
         fitness -= non_landing_penalty;
         fitness = std::min(fitness, -14000.0 - (4.0 * final_distance));
     }

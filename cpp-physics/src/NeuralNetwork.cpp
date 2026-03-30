@@ -7,7 +7,7 @@
 /// @brief Runs a forward pass to compute thrust and gimbal commands.
 /// @param inputs Normalized sensor inputs (expected size: 12).
 /// @param weights Flat weight/bias buffer.
-/// @return Pair of normalized outputs in [0, 1]: {thrust_percent, gimbal_angle}.
+/// @return Pair of normalized outputs: thrust in [0, 1] and gimbal command in [-1, 1].
 std::pair<double, double> NeuralNetwork::feed_forward(
     std::span<const double> inputs,
     std::span<const double> weights) const {
@@ -18,8 +18,17 @@ std::pair<double, double> NeuralNetwork::feed_forward(
         (input_count * hidden_count) + hidden_count + (hidden_count * output_count) + output_count};
 
     if (inputs.size() < input_count || weights.size() < expected_weight_count) {
-        return {0.5, 0.5};
+        return {0.5, 0.0};
     }
+
+    const auto stable_sigmoid = [](const double x) {
+        if (x >= 0.0) {
+            const double z = std::exp(-x);
+            return 1.0 / (1.0 + z);
+        }
+        const double z = std::exp(x);
+        return z / (1.0 + z);
+    };
 
     const double* input_data = inputs.data();
     const double* weight_data = weights.data();
@@ -42,7 +51,7 @@ std::pair<double, double> NeuralNetwork::feed_forward(
         hidden[hidden_index] = std::tanh(sum);
     }
 
-    std::array<double, output_count> output{};
+    std::array<double, output_count> pre_activation{};
     for (std::size_t output_index{0}; output_index < output_count; ++output_index) {
         const std::size_t row_offset{hidden_output_weights_offset + (output_index * hidden_count)};
         double sum{0.0};
@@ -52,8 +61,11 @@ std::pair<double, double> NeuralNetwork::feed_forward(
         }
 
         sum += weight_data[output_bias_offset + output_index];
-        output[output_index] = 1.0 / (1.0 + std::exp(-sum));
+        pre_activation[output_index] = sum;
     }
 
-    return {output[0], output[1]};
+    const double thrust_output = stable_sigmoid(pre_activation[0]);
+    const double gimbal_output = std::tanh(pre_activation[1]);
+
+    return {thrust_output, gimbal_output};
 }
